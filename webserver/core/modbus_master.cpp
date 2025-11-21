@@ -45,10 +45,13 @@
 
 using namespace std;
 
+// Buffer lưu trữ trung gian giữa Slave Device và OpenPLC
+
 uint8_t bool_input_buf[MAX_MB_IO];
 uint8_t bool_output_buf[MAX_MB_IO];
 uint16_t int_input_buf[MAX_MB_IO];
 uint16_t int_output_buf[MAX_MB_IO];
+
 extern uint8_t rpi_modbus_rts_pin;     // If <> 0, expect hardware RTS to be used with this pin
 
 pthread_mutex_t ioLock;
@@ -58,21 +61,20 @@ struct MB_address
     uint16_t start_address;
     uint16_t num_regs;
 };
-
 struct MB_device
 {
-    modbus_t *mb_ctx;
+    modbus_t *mb_ctx;           // context for libmodbus, 1 kết nối modbus duy nhất
     char dev_name[100];
-    uint8_t protocol;
-    char dev_address[100];
+    uint8_t protocol;           // protocol type (MB_TCP or MB_RTU)
+    char dev_address[100];      // IP address or serial port    
     uint16_t ip_port;
     int rtu_baud;
     char rtu_parity;
     int rtu_data_bit;
     int rtu_stop_bit;
-    int rtu_tx_pause;
-    uint8_t dev_id;
-    bool isConnected;
+    int rtu_tx_pause;           // Delay between TX and RX in microseconds
+    uint8_t dev_id;             // slave ID
+    bool isConnected;           // connection status
 
     struct MB_address discrete_inputs;
     struct MB_address coils;
@@ -115,7 +117,7 @@ void getData(char *line, char *buf, char separator1, char separator2)
 int getDeviceNumber(char *line)
 {
     char temp[5];
-    int i = 0, j = 6;
+    int i = 0, j = 6;   // start after "device", ex: device0.ip_port = "502"
 
     while (line[j] != '.')
     {
@@ -133,7 +135,7 @@ int getDeviceNumber(char *line)
 //-----------------------------------------------------------------------------
 void getFunction(char *line, char *parameter)
 {
-    int i = 0, j = 0;
+    int i = 0, j = 0;   // start after "device0.", ex: device0.ip_port = "502" 
 
     while (line[j] != '.')
     {
@@ -150,6 +152,12 @@ void getFunction(char *line, char *parameter)
     }
 }
 
+/*
+- Open mbconfig.cfg file
+- Đếm số lượng thiết bị Modbus được cấu hình trong tệp cấu hình
+- Cấp phát mảng mb_devices dựa trên số lượng thiết bị đã đếm
+- Parse từng dòng để nhét vào từng trường của cấu trúc MB_device   
+*/
 void parseConfig()
 {
     string line;
@@ -357,8 +365,8 @@ void *querySlaveDevices(void *arg)
     {
         char log_msg[1000];
         
-        uint16_t bool_input_index = 0;
-        uint16_t bool_output_index = 0;
+        uint16_t bool_input_index = 0;          
+        uint16_t bool_output_index = 0; 
         uint16_t int_input_index = 0;
         uint16_t int_output_index = 0;
 

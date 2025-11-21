@@ -1,4 +1,4 @@
-char md5[] = "b1a8c0845d49d1bc43ac3b252b41788d";
+char md5[] = "b2423cc2c6bb82e43f63e6be18b22f31";
 /*
  * This file is part of OpenPLC Runtime
  *
@@ -20,15 +20,44 @@ char md5[] = "b1a8c0845d49d1bc43ac3b252b41788d";
  *
  */
 
-#include <stdint.h>
-#include <stdio.h>
+#include <stdbool.h>
+
+#include "iec_types_all.h"
+#include "POUS.h"
 
 #define SAME_ENDIANNESS      0
 #define REVERSE_ENDIANNESS   1
 
 uint8_t endianness;
 
-#define VAR_COUNT               0
+
+extern PLC RES0__INSTANCE0;
+
+static const struct {
+    void *ptr;
+    __IEC_types_enum type;
+} debug_vars[] = {
+    {&(RES0__INSTANCE0.START), BOOL_O_ENUM},
+    {&(RES0__INSTANCE0.PUMP1), BOOL_O_ENUM},
+    {&(RES0__INSTANCE0.PUMP2), BOOL_O_ENUM},
+    {&(RES0__INSTANCE0.VALVE1), BOOL_O_ENUM},
+    {&(RES0__INSTANCE0.VALVE2), BOOL_O_ENUM},
+    {&(RES0__INSTANCE0.TURBINE), BOOL_O_ENUM},
+    {&(RES0__INSTANCE0.GENERATOR), BOOL_O_ENUM},
+    {&(RES0__INSTANCE0.CONDENSOR), BOOL_O_ENUM},
+    {&(RES0__INSTANCE0.SYSTEM_ON), BOOL_O_ENUM},
+    {&(RES0__INSTANCE0.OVERLOAD), BOOL_O_ENUM},
+    {&(RES0__INSTANCE0.CURRENT), INT_O_ENUM},
+    {&(RES0__INSTANCE0.PUMP1_COUNTER), INT_ENUM},
+    {&(RES0__INSTANCE0.PUMP2_COUNTER), INT_ENUM},
+    {&(RES0__INSTANCE0.VALVE1_COUNTER), INT_ENUM},
+    {&(RES0__INSTANCE0.VALVE2_COUNTER), INT_ENUM},
+    {&(RES0__INSTANCE0.CONDENSER_COUNTER), INT_ENUM},
+    {&(RES0__INSTANCE0.CURUP_COUNTER), INT_ENUM},
+    {&(RES0__INSTANCE0.CURDOWN_COUNTER), INT_ENUM},
+};
+
+#define VAR_COUNT               18
 
 uint16_t get_var_count(void)
 {
@@ -37,16 +66,84 @@ uint16_t get_var_count(void)
 
 size_t get_var_size(size_t idx)
 {
-    return 0;
+    if (idx >= VAR_COUNT)
+    {
+        return 0;
+    }
+    switch (debug_vars[idx].type) {
+    case INT_ENUM:
+    case INT_O_ENUM:
+        return sizeof(INT);
+    case BOOL_O_ENUM:
+        return sizeof(BOOL);
+    default:
+        return 0;
+    }
 }
 
 void *get_var_addr(size_t idx)
 {
-    return 0;
+    void *ptr = debug_vars[idx].ptr;
+
+    switch (debug_vars[idx].type) {
+    case INT_ENUM:
+        return (void *)&((__IEC_INT_t *) ptr)->value;
+    case INT_O_ENUM:
+        return (void *)((((__IEC_INT_p *) ptr)->flags & __IEC_FORCE_FLAG) 
+                        ? &(((__IEC_INT_p *) ptr)->fvalue) 
+                        : ((__IEC_INT_p *) ptr)->value);
+    case BOOL_O_ENUM:
+        return (void *)((((__IEC_BOOL_p *) ptr)->flags & __IEC_FORCE_FLAG) 
+                        ? &(((__IEC_BOOL_p *) ptr)->fvalue) 
+                        : ((__IEC_BOOL_p *) ptr)->value);
+    default:
+        return 0;
+    }
 }
 
 void force_var(size_t idx, bool forced, void *val)
 {
+    void *ptr = debug_vars[idx].ptr;
+
+    if (forced) {
+        size_t var_size = get_var_size(idx);
+        switch (debug_vars[idx].type) {
+        case INT_ENUM: {
+            memcpy(&((__IEC_INT_t *) ptr)->value, val, var_size);
+            //((__IEC_INT_t *) ptr)->value = *((INT *) val);
+            ((__IEC_INT_t *) ptr)->flags |= __IEC_FORCE_FLAG;
+            break;
+        }
+        case INT_O_ENUM: {
+            memcpy((((__IEC_INT_p *) ptr)->value), val, var_size);
+            //*(((__IEC_INT_p *) ptr)->value) = *((INT *) val);
+            ((__IEC_INT_p *) ptr)->flags |= __IEC_FORCE_FLAG;
+            break;
+        }
+        case BOOL_O_ENUM: {
+            memcpy((((__IEC_BOOL_p *) ptr)->value), val, var_size);
+            //*(((__IEC_BOOL_p *) ptr)->value) = *((BOOL *) val);
+            ((__IEC_BOOL_p *) ptr)->flags |= __IEC_FORCE_FLAG;
+            break;
+        }
+        default:
+            break;
+        }
+    } else {
+        switch (debug_vars[idx].type) {
+        case INT_ENUM:
+            ((__IEC_INT_t *) ptr)->flags &= ~__IEC_FORCE_FLAG;
+            break;
+        case INT_O_ENUM:
+            ((__IEC_INT_p *) ptr)->flags &= ~__IEC_FORCE_FLAG;
+            break;
+        case BOOL_O_ENUM:
+            ((__IEC_BOOL_p *) ptr)->flags &= ~__IEC_FORCE_FLAG;
+            break;
+        default:
+            break;
+        }
+    }
 }
 
 void swap_bytes(void *ptr, size_t size) 
@@ -63,10 +160,24 @@ void swap_bytes(void *ptr, size_t size)
 
 void trace_reset(void)
 {
+    for (size_t i=0; i < VAR_COUNT; i++) 
+    {
+        force_var(i, false, 0);
+    }
 }
 
 void set_trace(size_t idx, bool forced, void *val)
 {
+    if (idx >= 0 && idx < VAR_COUNT) 
+    {
+        if (endianness == REVERSE_ENDIANNESS)
+        {
+            // Aaaaarghhhh... Stupid AVR is Big Endian.
+            swap_bytes(val, get_var_size(idx));
+        }
+
+        force_var(idx, forced, val);
+    }
 }
 
 void set_endianness(uint8_t value)

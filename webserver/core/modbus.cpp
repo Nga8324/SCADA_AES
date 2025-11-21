@@ -31,6 +31,12 @@
 #include "ladder.h"
 #include <string.h>
 
+#define CBC 1
+#define ECB 0
+#define CTR 0
+
+#include "aes.c"
+
 #define MAX_DISCRETE_INPUT              8192
 #define MAX_COILS                       8192
 #define MAX_HOLD_REGS                   8192
@@ -82,6 +88,7 @@ IEC_UINT mb_holding_regs[MAX_HOLD_REGS];
 
 int MessageLength;
 
+
 #include "debug.h"
 
 // Debugger functions
@@ -100,8 +107,23 @@ extern unsigned long __tick;
 #define MB_DEBUG_ERROR_OUT_OF_MEMORY     0x82
 #define SAME_ENDIANNESS                  0
 #define REVERSE_ENDIANNESS               1
-#define MAX_MB_FRAME                     260
-
+#undef MAX_MB_FRAME
+#define MAX_MB_FRAME                     512
+// KEY 128 bits
+uint8_t KEY_AES[] = { 0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 
+                      0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c };
+uint8_t IV_AES[]  = { 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 
+                      0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f };
+//-----------------------------------------------------------------------------
+// Ham tinh Padding (du 16 bytes)
+//-----------------------------------------------------------------------------
+int calc_padding(int len){
+    if(len % 16 == 0){
+        return len;
+    } else {
+        return ((len / 16) + 1) * 16;
+    }
+}
 //-----------------------------------------------------------------------------
 // Concatenate two bytes into an int
 //-----------------------------------------------------------------------------
@@ -1100,12 +1122,38 @@ int readModbusMessage(int fd, unsigned char *buffer, size_t bufferSize)
 }
 
 //-----------------------------------------------------------------------------
-// This function must parse and process the client request and write back the
-// response for it. The return value is the size of the response message in
-// bytes.
+// HÀM XỬ LÝ MODBUS ĐÃ TÍCH HỢP AES
 //-----------------------------------------------------------------------------
+
 int processModbusMessage(unsigned char *buffer, int bufferSize)
 {
+    // Kiểm tra xem gói tin có đủ Header không
+    if (bufferSize < 7) return 0;
+
+    // --- QUY ƯỚC: Unit ID (Byte 6) == 99 LÀ KÊNH BẢO MẬT ---
+    int unit_id = buffer[6];
+    int is_secure_channel = (unit_id == 99); 
+
+    // ============================================================
+    // 1. GIẢI MÃ REQUEST (CHỈ NẾU DÙNG ID 99)
+    // ============================================================
+    if (is_secure_channel && bufferSize > 8) 
+    {
+        struct AES_ctx ctx;
+        AES_init_ctx_iv(&ctx, KEY_AES, IV_AES); // Reset IV
+        
+        uint8_t* pdu_ptr = &buffer[7];
+        int pdu_len = bufferSize - 7;
+        
+        // Giải mã gói tin đến
+        AES_CBC_decrypt_buffer(&ctx, pdu_ptr, pdu_len);
+    }
+    // Nếu là ID 1 (Monitoring), bỏ qua bước trên -> Dữ liệu vẫn là Plaintext -> OK
+    // ============================================================
+
+
+    // --- LOGIC GỐC CỦA OPENPLC (XỬ LÝ YÊU CẦU) ---
+    // (Phần này xử lý dữ liệu đã sạch)
     MessageLength = 0;
     uint16_t field1 = (uint16_t)buffer[8] << 8 | (uint16_t)buffer[9];
     uint16_t field2 = (uint16_t)buffer[10] << 8 | (uint16_t)buffer[11];
@@ -1114,98 +1162,53 @@ int processModbusMessage(unsigned char *buffer, int bufferSize)
     void *value = &buffer[13];
     void *endianness_check = &buffer[8];
 
-    //check if the message is long enough
-    if (bufferSize < 8)
-    {
-        ModbusError(buffer, ERR_ILLEGAL_FUNCTION);
-    }
+    if (bufferSize < 8) { ModbusError(buffer, ERR_ILLEGAL_FUNCTION); }
+    else if(buffer[7] == MB_FC_READ_COILS) { ReadCoils(buffer, bufferSize); }
+    else if(buffer[7] == MB_FC_READ_INPUTS) { ReadDiscreteInputs(buffer, bufferSize); }
+    else if(buffer[7] == MB_FC_READ_HOLDING_REGISTERS) { ReadHoldingRegisters(buffer, bufferSize); }
+    else if(buffer[7] == MB_FC_READ_INPUT_REGISTERS) { ReadInputRegisters(buffer, bufferSize); }
+    else if(buffer[7] == MB_FC_WRITE_COIL) { WriteCoil(buffer, bufferSize); }
+    else if(buffer[7] == MB_FC_WRITE_REGISTER) { WriteRegister(buffer, bufferSize); }
+    else if(buffer[7] == MB_FC_WRITE_MULTIPLE_COILS) { WriteMultipleCoils(buffer, bufferSize); }
+    else if(buffer[7] == MB_FC_WRITE_MULTIPLE_REGISTERS) { WriteMultipleRegisters(buffer, bufferSize); }
+    else if(buffer[7] == MB_FC_DEBUG_INFO) { debugInfo(buffer); }
+    else if(buffer[7] == MB_FC_DEBUG_GET) { debugGetTrace(buffer, field1, field2); }
+    else if(buffer[7] == MB_FC_DEBUG_GET_LIST) { debugGetTraceList(buffer, field1, &buffer[10]); }
+    else if(buffer[7] == MB_FC_DEBUG_SET) { debugSetTrace(buffer, field1, flag, len, value); }
+    else if(buffer[7] == MB_FC_DEBUG_GET_MD5) { debugGetMd5(buffer, endianness_check); }
+    else { ModbusError(buffer, ERR_ILLEGAL_FUNCTION); }
 
-    //****************** Read Coils **********************
-    else if(buffer[7] == MB_FC_READ_COILS)
-    {
-        ReadCoils(buffer, bufferSize);
-    }
 
-    //*************** Read Discrete Inputs ***************
-    else if(buffer[7] == MB_FC_READ_INPUTS)
+    // ============================================================
+    // 2. MÃ HÓA RESPONSE (CHỈ NẾU DÙNG ID 99)
+    // ============================================================
+    if (is_secure_channel && MessageLength > 7) 
     {
-        ReadDiscreteInputs(buffer, bufferSize);
-    }
+        struct AES_ctx ctx;
+        AES_init_ctx_iv(&ctx, KEY_AES, IV_AES); // Reset IV
 
-    //****************** Read Holding Registers ******************
-    else if(buffer[7] == MB_FC_READ_HOLDING_REGISTERS)
-    {
-        ReadHoldingRegisters(buffer, bufferSize);
+        uint8_t* pdu_ptr = &buffer[7];
+        int current_pdu_len = MessageLength - 7;
+        
+        // Tính Padding
+        int padded_len = calc_padding(current_pdu_len);
+        
+        // Thêm Zero Padding
+        for(int i = current_pdu_len; i < padded_len; i++) {
+            pdu_ptr[i] = 0x00;
+        }
+        
+        // Mã hóa
+        AES_CBC_encrypt_buffer(&ctx, pdu_ptr, padded_len);
+        
+        // Cập nhật Header Modbus
+        MessageLength = 7 + padded_len;
+        int mb_header_len = 1 + padded_len; 
+        buffer[4] = (mb_header_len >> 8) & 0xFF;
+        buffer[5] = mb_header_len & 0xFF;
     }
-
-    //****************** Read Input Registers ******************
-    else if(buffer[7] == MB_FC_READ_INPUT_REGISTERS)
-    {
-        ReadInputRegisters(buffer, bufferSize);
-    }
-
-    //****************** Write Coil **********************
-    else if(buffer[7] == MB_FC_WRITE_COIL)
-    {
-        WriteCoil(buffer, bufferSize);
-    }
-
-    //****************** Write Register ******************
-    else if(buffer[7] == MB_FC_WRITE_REGISTER)
-    {
-        WriteRegister(buffer, bufferSize);
-    }
-
-    //****************** Write Multiple Coils **********************
-    else if(buffer[7] == MB_FC_WRITE_MULTIPLE_COILS)
-    {
-        WriteMultipleCoils(buffer, bufferSize);
-    }
-
-    //****************** Write Multiple Registers ******************
-    else if(buffer[7] == MB_FC_WRITE_MULTIPLE_REGISTERS)
-    {
-        WriteMultipleRegisters(buffer, bufferSize);
-    }
-
-    //****************** Debug Info ******************
-    else if(buffer[7] == MB_FC_DEBUG_INFO)
-    {
-        debugInfo(buffer);
-    }
-
-    //****************** Debug Get Trace ******************
-    else if(buffer[7] == MB_FC_DEBUG_GET)
-    {
-        //field1 = startidx, field2 = endidx
-        debugGetTrace(buffer, field1, field2);
-    }
-
-    //****************** Debug Get Trace List ******************
-    else if(buffer[7] == MB_FC_DEBUG_GET_LIST)
-    {
-        //field1 = numIndexes
-        debugGetTraceList(buffer, field1, &buffer[10]);
-    }
-    
-    //****************** Debug Set Trace ******************
-    else if(buffer[7] ==MB_FC_DEBUG_SET)
-    {
-        //field1 = varidx
-        debugSetTrace(buffer, field1, flag, len, value);
-    }
-
-    //****************** Debug Get MD5 ******************
-    else if(buffer[7] ==MB_FC_DEBUG_GET_MD5)
-    {
-        debugGetMd5(buffer, endianness_check);
-    }
-
-    //****************** Function Code Error ******************
-    else
-    {
-        ModbusError(buffer, ERR_ILLEGAL_FUNCTION);
-    }
+    // Nếu là ID 1 (Monitoring), OpenPLC trả lời Plaintext bình thường -> Web chạy ngon
+    // ============================================================
 
     return MessageLength;
 }
